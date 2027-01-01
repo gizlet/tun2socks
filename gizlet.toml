@@ -1,0 +1,30 @@
+id = "io.gizlet.tun2socks"
+name = "tun2socks"
+version = "0.1.0"
+kind = "service"
+description = "Route your handheld's traffic through an upstream SOCKS5, HTTP or HTTPS proxy via a TUN interface: works across Store, OTA, Flutter apps, emulators and native games, with Bypass LAN or All Networks routing."
+subcategories = ["network"]
+color = "#1d4ed8"
+license = "MIT"
+runtime = 1
+icon = "store/icon.png"
+
+[names]
+zh-CN = "tun2socks"
+
+[descriptions]
+zh-CN = "通过虚拟网卡（TUN）把掌机流量透明转发至 SOCKS5、HTTP 或 HTTPS 代理，无需各应用单独适配，覆盖商店、OTA、Flutter 应用、模拟器与游戏加速；支持剔除本地局域网或全部网段两档路由。"
+
+[links]
+website = "https://github.com/gizlet/tun2socks"
+
+[about]
+en = "store/about.en.md"
+zh-CN = "store/about.zh-CN.md"
+
+[[packages]]
+target = "aarch64-unknown-linux-gnu"
+tier = "lite"
+entry = "bin/tun2socks-service"
+settings = "bin/tun2socks-settings"
+capabilities = ["CAP_NET_ADMIN"]
