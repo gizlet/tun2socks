@@ -76,15 +76,28 @@ func (p *connectProxy) dialTarget(ctx context.Context, targetAddr string) (net.C
 	if dialFn == nil {
 		dialFn = dialer.DialContext
 	}
-	dialAddr := p.addr
+	dialAddrs := []string{p.addr}
 	if p.resolver != nil {
-		ip, err := p.resolver.ResolveHost(ctx, p.host)
+		ips, err := p.resolver.ResolveHosts(ctx, p.host)
 		if err != nil {
 			return nil, err
 		}
-		dialAddr = net.JoinHostPort(ip, strconv.Itoa(p.port))
+		dialAddrs = make([]string, len(ips))
+		for i, ip := range ips {
+			dialAddrs[i] = net.JoinHostPort(ip, strconv.Itoa(p.port))
+		}
 	}
-	rawConn, err := dialFn(ctx, "tcp", dialAddr)
+	var rawConn net.Conn
+	var err error
+	for _, addr := range dialAddrs {
+		rawConn, err = dialFn(ctx, "tcp", addr)
+		if err == nil {
+			break
+		}
+		if ctx.Err() != nil {
+			break
+		}
+	}
 	if err != nil {
 		return nil, fmt.Errorf("connect to %s proxy %s: %w", strings.ToUpper(p.scheme), p.addr, err)
 	}

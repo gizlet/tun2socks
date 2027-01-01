@@ -23,6 +23,7 @@ func TestPlanRulesProtocolAndRouteModes(t *testing.T) {
 
 		for _, want := range []string{
 			"rule add pref 10000 uidrange 20421-20421 lookup main",
+			"rule add pref 10001 uidrange 20421-20421 unreachable",
 			"rule add pref 10050 to 224.0.0.0/4 lookup main",
 			"rule add pref 10050 to 255.255.255.255/32 lookup main",
 			"rule add pref 10050 ipproto udp sport 68 dport 67 lookup main",
@@ -46,6 +47,7 @@ func TestPlanRulesProtocolAndRouteModes(t *testing.T) {
 		}
 		for _, want := range []string{
 			"rule add pref 10000 uidrange 20421-20421 lookup main",
+			"rule add pref 10001 uidrange 20421-20421 unreachable",
 			"rule add pref 10050 to ff00::/8 lookup main",
 			"rule add pref 10100 to fc00::/7 lookup main",
 			"rule add pref 10100 to fe80::/10 lookup main",
@@ -89,8 +91,9 @@ func TestPlanRulesProtocolAndRouteModes(t *testing.T) {
 				t.Errorf("all mode should not install pref 10100 LAN bypass: %q", r)
 			}
 		}
-		if !slices.Contains(s4, "rule add pref 10000 uidrange 20421-20421 lookup main") {
-			t.Fatal("missing self UID loop-prevention rule")
+		if !slices.Contains(s4, "rule add pref 10000 uidrange 20421-20421 lookup main") ||
+			!slices.Contains(s4, "rule add pref 10001 uidrange 20421-20421 unreachable") {
+			t.Fatal("missing self UID loop-prevention rules")
 		}
 		if !slices.Contains(s4, "rule add pref 10050 ipproto udp sport 68 dport 67 lookup main") {
 			t.Fatal("missing DHCPv4 renewal safeguard")
@@ -105,6 +108,7 @@ func TestParseRulePrefs(t *testing.T) {
 	sample := `0:	from all lookup local
 5210:	from all fwmark 0x80000/0xff0000 lookup main
 10000:	from all uidrange 20005-20005 lookup main
+10001:	from all uidrange 20005-20005 unreachable
 10050:	from all to 224.0.0.0/4 lookup main
 10050:	from all to 255.255.255.255 lookup main
 10100:	from all to 10.0.0.0/8 lookup main
@@ -115,7 +119,7 @@ func TestParseRulePrefs(t *testing.T) {
 32767:	from all lookup default
 `
 	got := parseRulePrefs(sample, rulePrefMin, rulePrefMax)
-	want := []int{10000, 10050, 10050, 10100, 10100, 10200, 10200}
+	want := []int{10000, 10001, 10050, 10050, 10100, 10100, 10200, 10200}
 	if !slices.Equal(got, want) {
 		t.Fatalf("parseRulePrefs = %v, want %v", got, want)
 	}

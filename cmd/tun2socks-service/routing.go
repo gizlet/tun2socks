@@ -16,13 +16,14 @@ const (
 	tunAddrV4 = "198.51.100.1/30"
 	tunAddrV6 = "fd98:51:100::1/126"
 
-	routeTableID  = 198
-	rulePrefMin   = 10000
-	rulePrefSelf  = 10000
-	rulePrefSys   = 10050
-	rulePrefLAN   = 10100
-	rulePrefProxy = 10200
-	rulePrefMax   = 10200
+	routeTableID      = 198
+	rulePrefMin       = 10000
+	rulePrefSelf      = 10000
+	rulePrefSelfBlock = 10001
+	rulePrefSys       = 10050
+	rulePrefLAN       = 10100
+	rulePrefProxy     = 10200
+	rulePrefMax       = 10200
 )
 
 // bypassLANV4 holds private and link-local IPv4 ranges excluded from the proxy
@@ -59,6 +60,9 @@ func (r ipRuleSpec) AddArgs() []string {
 //
 // Design highlights:
 //   - pref 10000: uidrange <uid>-<uid> lookup main (loop prevention without fwmark)
+//   - pref 10001: uidrange <uid>-<uid> unreachable (terminal guard when main has
+//     no matching route — e.g. Wi-Fi disconnect or IPv4-only network dialing
+//     IPv6 — so the service's own connections never fall through into tun-proxy0)
 //   - pref 10050: multicast/broadcast (+ DHCPv4 renewal in SOCKS5 mode) -> main
 //   - pref 10100: [bypass_lan only] private/link-local CIDRs -> main
 //   - pref 10200: positive protocol selection into table 198 (tun-proxy0):
@@ -72,6 +76,7 @@ func planRules(uid int, scheme, routeMode string) (v4 []ipRuleSpec, v6 []ipRuleS
 	// IPv4
 	v4 = append(v4,
 		ipRuleSpec{Pref: rulePrefSelf, Args: []string{"uidrange", uidRange, "lookup", "main"}},
+		ipRuleSpec{Pref: rulePrefSelfBlock, Args: []string{"uidrange", uidRange, "unreachable"}},
 		ipRuleSpec{Pref: rulePrefSys, Args: []string{"to", "224.0.0.0/4", "lookup", "main"}},
 		ipRuleSpec{Pref: rulePrefSys, Args: []string{"to", "255.255.255.255/32", "lookup", "main"}},
 	)
@@ -95,6 +100,7 @@ func planRules(uid int, scheme, routeMode string) (v4 []ipRuleSpec, v6 []ipRuleS
 	// IPv6
 	v6 = append(v6,
 		ipRuleSpec{Pref: rulePrefSelf, Args: []string{"uidrange", uidRange, "lookup", "main"}},
+		ipRuleSpec{Pref: rulePrefSelfBlock, Args: []string{"uidrange", uidRange, "unreachable"}},
 		ipRuleSpec{Pref: rulePrefSys, Args: []string{"to", "ff00::/8", "lookup", "main"}},
 	)
 	if routeMode == RouteBypassLAN {

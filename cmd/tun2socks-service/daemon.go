@@ -54,9 +54,11 @@ type Daemon struct {
 
 	mu        sync.Mutex
 	cfg       Config
+	configGen uint64
 	session   io.Closer
 	lastError string
 	lastProbe *ProbeResult
+	probeFn   func(ctx context.Context, cfg Config, target string, tlsCfg *tls.Config) ProbeResult
 
 	srv      *http.Server
 	listener net.Listener
@@ -239,6 +241,7 @@ func (d *Daemon) handlePatchConfig(w http.ResponseWriter, r *http.Request) {
 	if next.Scheme != d.cfg.Scheme || next.Host != d.cfg.Host || next.Port != d.cfg.Port || next.Username != d.cfg.Username || next.Password != d.cfg.Password {
 		d.lastProbe = nil
 	}
+	d.configGen++
 	d.cfg = next
 	d.reconcileLocked()
 
@@ -253,19 +256,25 @@ func (d *Daemon) handlePatchConfig(w http.ResponseWriter, r *http.Request) {
 func (d *Daemon) handleTest(w http.ResponseWriter, r *http.Request) {
 	d.mu.Lock()
 	cfg := d.cfg
+	gen := d.configGen
 	tlsCfg := d.probeTLS
 	target := d.probeTarget
+	probeFn := d.probeFn
 	d.mu.Unlock()
 
 	if !cfg.Configured() {
 		writeError(w, http.StatusBadRequest, "server address and port are not configured")
 		return
 	}
-	res := probeProxy(r.Context(), cfg, target, tlsCfg)
+	if probeFn == nil {
+		probeFn = probeProxy
+	}
+	res := probeFn(r.Context(), cfg, target, tlsCfg)
 
 	d.mu.Lock()
-	// Only cache the probe if config has not changed while probing.
-	if d.cfg.Scheme == cfg.Scheme && d.cfg.Host == cfg.Host && d.cfg.Port == cfg.Port {
+	// Discard stale probe results if any configuration field (including
+	// username or password) changed while the probe was in flight.
+	if d.configGen == gen {
 		cp := res
 		d.lastProbe = &cp
 	}

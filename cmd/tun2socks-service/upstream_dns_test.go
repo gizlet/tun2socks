@@ -32,7 +32,7 @@ func TestParseNonLoopbackNameserversSkipsStub(t *testing.T) {
 	r := &upstreamResolver{
 		resolvPaths: []string{stub, upstream},
 		fallbackDNS: []string{"1.1.1.1"},
-		cache:       map[string]cachedHostIP{},
+		cache:       map[string]cachedHostIPs{},
 	}
 	if got := r.directNameservers(); !slices.Equal(got, []string{"192.168.1.1", "223.5.5.5"}) {
 		t.Fatalf("directNameservers = %v", got)
@@ -41,17 +41,17 @@ func TestParseNonLoopbackNameserversSkipsStub(t *testing.T) {
 	rFallback := &upstreamResolver{
 		resolvPaths: []string{stub},
 		fallbackDNS: []string{"223.5.5.5", "1.1.1.1"},
-		cache:       map[string]cachedHostIP{},
+		cache:       map[string]cachedHostIPs{},
 	}
 	if got := rFallback.directNameservers(); !slices.Equal(got, []string{"223.5.5.5", "1.1.1.1"}) {
 		t.Fatalf("fallback directNameservers = %v", got)
 	}
 }
 
-func TestUpstreamResolverIPLiteralAndHostsFile(t *testing.T) {
+func TestUpstreamResolverIPLiteralAndDualStackHostsFile(t *testing.T) {
 	dir := t.TempDir()
 	hosts := filepath.Join(dir, "hosts")
-	if err := os.WriteFile(hosts, []byte("192.168.1.99 proxy.lan # comment\n"), 0o644); err != nil {
+	if err := os.WriteFile(hosts, []byte("2001:db8::99 proxy.lan\n192.168.1.99 proxy.lan # comment\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	r := &upstreamResolver{
@@ -60,21 +60,21 @@ func TestUpstreamResolverIPLiteralAndHostsFile(t *testing.T) {
 			t.Fatal("should not dial DNS for IP literals or /etc/hosts entries")
 			return nil, nil
 		},
-		cache: map[string]cachedHostIP{},
+		cache: map[string]cachedHostIPs{},
 	}
-	if ip, err := r.ResolveHost(context.Background(), "192.168.1.100"); err != nil || ip != "192.168.1.100" {
-		t.Fatalf("IP literal got (%q, %v)", ip, err)
+	if ips, err := r.ResolveHosts(context.Background(), "192.168.1.100"); err != nil || !slices.Equal(ips, []string{"192.168.1.100"}) {
+		t.Fatalf("IP literal got (%v, %v)", ips, err)
 	}
-	if ip, err := r.ResolveHost(context.Background(), "localhost"); err != nil || ip != "127.0.0.1" {
-		t.Fatalf("localhost got (%q, %v)", ip, err)
+	if ips, err := r.ResolveHosts(context.Background(), "localhost"); err != nil || !slices.Equal(ips, []string{"127.0.0.1", "::1"}) {
+		t.Fatalf("localhost got (%v, %v)", ips, err)
 	}
-	if ip, err := r.ResolveHost(context.Background(), "PROXY.LAN"); err != nil || ip != "192.168.1.99" {
-		t.Fatalf("/etc/hosts got (%q, %v)", ip, err)
+	if ips, err := r.ResolveHosts(context.Background(), "PROXY.LAN"); err != nil || !slices.Equal(ips, []string{"192.168.1.99", "2001:db8::99"}) {
+		t.Fatalf("/etc/hosts dual-stack got (%v, %v)", ips, err)
 	}
 }
 
-func TestUpstreamResolverQueriesDirectDNSServer(t *testing.T) {
-	// Minimal local UDP DNS responder answering A=198.51.100.42 for any query.
+func TestUpstreamResolverPreservesDualStackAAndAAAA(t *testing.T) {
+	// Local UDP DNS responder returning BOTH A (198.51.100.42) and AAAA (2001:db8::42).
 	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -88,8 +88,6 @@ func TestUpstreamResolverQueriesDirectDNSServer(t *testing.T) {
 			if err != nil || n < 12 {
 				return
 			}
-			// Walk past QNAME labels to find the exact end of the question section,
-			// stripping any trailing EDNS0 OPT additional record.
 			off := 12
 			for off < n {
 				l := int(buf[off])
@@ -105,22 +103,31 @@ func TestUpstreamResolverQueriesDirectDNSServer(t *testing.T) {
 			qtype := uint16(buf[off])<<8 | uint16(buf[off+1])
 			qEnd := off + 4
 
-			resp := make([]byte, 0, qEnd+16)
+			resp := make([]byte, 0, qEnd+32)
 			resp = append(resp, buf[:qEnd]...)
-			resp[2] = 0x81 // QR=1, RD=1
-			resp[3] = 0x80 // RA=1, NOERROR
+			resp[2] = 0x81
+			resp[3] = 0x80
 			resp[6], resp[7] = 0, 0
 			resp[8], resp[9] = 0, 0
 			resp[10], resp[11] = 0, 0
-			if qtype == 1 { // TYPE A
-				resp[7] = 1 // ANCOUNT=1
+			switch qtype {
+			case 1: // TYPE A
+				resp[7] = 1
 				resp = append(resp,
-					0xc0, 0x0c, // name pointer to question
-					0x00, 0x01, // TYPE A
-					0x00, 0x01, // CLASS IN
-					0x00, 0x00, 0x00, 0x3c, // TTL 60
-					0x00, 0x04, // RDLENGTH 4
+					0xc0, 0x0c,
+					0x00, 0x01, 0x00, 0x01,
+					0x00, 0x00, 0x00, 0x3c,
+					0x00, 0x04,
 					198, 51, 100, 42,
+				)
+			case 28: // TYPE AAAA
+				resp[7] = 1
+				resp = append(resp,
+					0xc0, 0x0c,
+					0x00, 0x1c, 0x00, 0x01,
+					0x00, 0x00, 0x00, 0x3c,
+					0x00, 0x10,
+					0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x42,
 				)
 			}
 			_, _ = pc.WriteTo(resp, addr)
@@ -139,14 +146,14 @@ func TestUpstreamResolverQueriesDirectDNSServer(t *testing.T) {
 			var d net.Dialer
 			return d.DialContext(ctx, "udp", pc.LocalAddr().String())
 		},
-		cache: map[string]cachedHostIP{},
+		cache: map[string]cachedHostIPs{},
 	}
-	ip, err := r.ResolveHost(context.Background(), "proxy.example.test")
+	ips, err := r.ResolveHosts(context.Background(), "dualstack.example.test")
 	if err != nil {
-		t.Fatalf("ResolveHost: %v", err)
+		t.Fatalf("ResolveHosts: %v", err)
 	}
-	if ip != "198.51.100.42" {
-		t.Fatalf("ip = %q, want 198.51.100.42", ip)
+	if !slices.Equal(ips, []string{"198.51.100.42", "2001:db8::42"}) {
+		t.Fatalf("ips = %v, want [198.51.100.42 2001:db8::42]", ips)
 	}
 	mu.Lock()
 	gotServer := dialedServer

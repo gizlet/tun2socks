@@ -46,9 +46,8 @@ var fallbackBootstrapDNS = []string{
 
 // upstreamResolver resolves the upstream proxy's own hostname directly from
 // the tun2socks-service process (UID = U_tun2socks), so every DNS packet hits
-// `pref 10000 uidrange U-U lookup main` and bypasses both systemd-resolved and
-// tun-proxy0. This completely eliminates circular DNS dependencies when the
-// upstream SOCKS5/HTTP/HTTPS proxy is configured by hostname.
+// `pref 10000 uidrange U-U lookup main` (or terminal `pref 10001 unreachable`)
+// and bypasses both systemd-resolved and tun-proxy0.
 type upstreamResolver struct {
 	resolvPaths []string
 	hostsPath   string
@@ -56,11 +55,11 @@ type upstreamResolver struct {
 	dialServer  func(ctx context.Context, network, serverAddr string) (net.Conn, error)
 
 	mu    sync.Mutex
-	cache map[string]cachedHostIP
+	cache map[string]cachedHostIPs
 }
 
-type cachedHostIP struct {
-	ip      string
+type cachedHostIPs struct {
+	ips     []string
 	expires time.Time
 }
 
@@ -69,24 +68,24 @@ func newUpstreamResolver() *upstreamResolver {
 		resolvPaths: defaultResolvConfPaths,
 		hostsPath:   defaultHostsPath,
 		fallbackDNS: fallbackBootstrapDNS,
-		cache:       map[string]cachedHostIP{},
+		cache:       map[string]cachedHostIPs{},
 	}
 }
 
 var defaultUpstreamResolver = newUpstreamResolver()
 
-// ResolveHost returns an IP literal for host without routing through
-// systemd-resolved's loopback stub. If host is already an IP literal, it is
-// returned immediately with zero I/O.
-func (r *upstreamResolver) ResolveHost(ctx context.Context, host string) (string, error) {
+// ResolveHosts returns all IPv4 and IPv6 candidate literals for host (IPv4
+// candidates first, then IPv6, preserving dual-stack / IPv6-only fallback)
+// without routing through systemd-resolved's loopback stub.
+func (r *upstreamResolver) ResolveHosts(ctx context.Context, host string) ([]string, error) {
 	if addr, err := netip.ParseAddr(host); err == nil {
-		return addr.String(), nil
+		return []string{addr.String()}, nil
 	}
 	if strings.EqualFold(host, "localhost") {
-		return "127.0.0.1", nil
+		return []string{"127.0.0.1", "::1"}, nil
 	}
-	if ip := lookupHostsFile(r.hostsPath, host); ip != "" {
-		return ip, nil
+	if ips := lookupHostsFile(r.hostsPath, host); len(ips) > 0 {
+		return ips, nil
 	}
 
 	now := time.Now()
@@ -94,18 +93,18 @@ func (r *upstreamResolver) ResolveHost(ctx context.Context, host string) (string
 	entry, hasCached := r.cache[host]
 	r.mu.Unlock()
 	if hasCached && now.Before(entry.expires) {
-		return entry.ip, nil
+		return append([]string(nil), entry.ips...), nil
 	}
 
 	servers := r.directNameservers()
 	var lastErr error
 	for _, ns := range servers {
-		ip, err := r.lookupViaServer(ctx, host, ns)
-		if err == nil {
+		ips, err := r.lookupViaServer(ctx, host, ns)
+		if err == nil && len(ips) > 0 {
 			r.mu.Lock()
-			r.cache[host] = cachedHostIP{ip: ip, expires: time.Now().Add(upstreamDNSTTL)}
+			r.cache[host] = cachedHostIPs{ips: ips, expires: time.Now().Add(upstreamDNSTTL)}
 			r.mu.Unlock()
-			return ip, nil
+			return append([]string(nil), ips...), nil
 		}
 		lastErr = err
 		if ctx.Err() != nil {
@@ -113,18 +112,18 @@ func (r *upstreamResolver) ResolveHost(ctx context.Context, host string) (string
 		}
 	}
 
-	// If a transient DNS failure occurs while a previously resolved IP exists,
-	// keep using it rather than breaking active connections.
-	if hasCached {
-		return entry.ip, nil
+	// If a transient DNS failure occurs while previously resolved IPs exist,
+	// keep using them rather than breaking active connections.
+	if hasCached && len(entry.ips) > 0 {
+		return append([]string(nil), entry.ips...), nil
 	}
 	if lastErr == nil {
 		lastErr = errors.New("no upstream DNS servers available")
 	}
-	return "", fmt.Errorf("resolve proxy host %q directly: %w", host, lastErr)
+	return nil, fmt.Errorf("resolve proxy host %q directly: %w", host, lastErr)
 }
 
-func (r *upstreamResolver) lookupViaServer(ctx context.Context, host, ns string) (string, error) {
+func (r *upstreamResolver) lookupViaServer(ctx context.Context, host, ns string) ([]string, error) {
 	nsAddr := net.JoinHostPort(ns, "53")
 	qCtx, cancel := context.WithTimeout(ctx, upstreamDNSDialTimeout)
 	defer cancel()
@@ -141,18 +140,27 @@ func (r *upstreamResolver) lookupViaServer(ctx context.Context, host, ns string)
 	}
 	addrs, err := resolver.LookupNetIP(qCtx, "ip", host)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	// Prefer IPv4 when both A and AAAA exist for broadest LAN/router compatibility.
+	var v4, v6 []string
+	seen := map[string]bool{}
 	for _, a := range addrs {
-		if a.Is4() {
-			return a.String(), nil
+		s := a.Unmap().String()
+		if seen[s] {
+			continue
+		}
+		seen[s] = true
+		if a.Unmap().Is4() {
+			v4 = append(v4, s)
+		} else {
+			v6 = append(v6, s)
 		}
 	}
-	if len(addrs) > 0 {
-		return addrs[0].String(), nil
+	out := append(v4, v6...)
+	if len(out) == 0 {
+		return nil, fmt.Errorf("no IP records for %q", host)
 	}
-	return "", fmt.Errorf("no IP records for %q", host)
+	return out, nil
 }
 
 func (r *upstreamResolver) directNameservers() []string {
@@ -168,8 +176,6 @@ func (r *upstreamResolver) directNameservers() []string {
 		for _, ip := range parseNonLoopbackNameservers(path) {
 			add(ip)
 		}
-		// Prefer the first resolv.conf file that yields physical nameservers
-		// (e.g. /run/systemd/resolve/resolv.conf) before falling back.
 		if len(out) > 0 {
 			return out
 		}
@@ -207,16 +213,18 @@ func parseNonLoopbackNameservers(path string) []string {
 	return servers
 }
 
-func lookupHostsFile(path, host string) string {
+func lookupHostsFile(path, host string) []string {
 	if path == "" {
-		return ""
+		return nil
 	}
 	f, err := os.Open(path)
 	if err != nil {
-		return ""
+		return nil
 	}
 	defer f.Close()
 
+	var v4, v6 []string
+	seen := map[string]bool{}
 	scanner := bufio.NewScanner(f)
 	for scanner.Scan() {
 		line := scanner.Text()
@@ -233,17 +241,25 @@ func lookupHostsFile(path, host string) string {
 		}
 		for _, alias := range fields[1:] {
 			if strings.EqualFold(alias, host) {
-				return addr.String()
+				s := addr.Unmap().String()
+				if !seen[s] {
+					seen[s] = true
+					if addr.Unmap().Is4() {
+						v4 = append(v4, s)
+					} else {
+						v6 = append(v6, s)
+					}
+				}
+				break
 			}
 		}
 	}
-	return ""
+	return append(v4, v6...)
 }
 
 // resolvingSocks5Proxy wraps tun2socks's Socks5 proxy so that hostname-based
-// SOCKS5 servers are resolved through upstreamResolver (running directly under
-// the service's exempted UID) before delegating to proxy.NewSocks5 with an IP
-// literal address.
+// SOCKS5 servers are resolved through upstreamResolver and dialed across all
+// returned IPv4/IPv6 candidates (preserving IPv6-only network fallback).
 type resolvingSocks5Proxy struct {
 	host     string
 	port     int
@@ -275,28 +291,49 @@ func (p *resolvingSocks5Proxy) Proto() proto.Proto {
 	return proto.Socks5
 }
 
-func (p *resolvingSocks5Proxy) resolvedDelegate(ctx context.Context) (*proxy.Socks5, error) {
-	ip, err := p.resolver.ResolveHost(ctx, p.host)
-	if err != nil {
-		return nil, err
-	}
-	return proxy.NewSocks5(net.JoinHostPort(ip, strconv.Itoa(p.port)), p.user, p.pass)
-}
-
 func (p *resolvingSocks5Proxy) DialContext(ctx context.Context, metadata *M.Metadata) (net.Conn, error) {
-	delegate, err := p.resolvedDelegate(ctx)
+	ips, err := p.resolver.ResolveHosts(ctx, p.host)
 	if err != nil {
 		return nil, err
 	}
-	return delegate.DialContext(ctx, metadata)
+	var lastErr error
+	for _, ip := range ips {
+		delegate, err := proxy.NewSocks5(net.JoinHostPort(ip, strconv.Itoa(p.port)), p.user, p.pass)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		conn, err := delegate.DialContext(ctx, metadata)
+		if err == nil {
+			return conn, nil
+		}
+		lastErr = err
+		if ctx.Err() != nil {
+			break
+		}
+	}
+	return nil, lastErr
 }
 
 func (p *resolvingSocks5Proxy) DialUDP(metadata *M.Metadata) (net.PacketConn, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), upstreamDNSDialTimeout)
 	defer cancel()
-	delegate, err := p.resolvedDelegate(ctx)
+	ips, err := p.resolver.ResolveHosts(ctx, p.host)
 	if err != nil {
 		return nil, err
 	}
-	return delegate.DialUDP(metadata)
+	var lastErr error
+	for _, ip := range ips {
+		delegate, err := proxy.NewSocks5(net.JoinHostPort(ip, strconv.Itoa(p.port)), p.user, p.pass)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		pc, err := delegate.DialUDP(metadata)
+		if err == nil {
+			return pc, nil
+		}
+		lastErr = err
+	}
+	return nil, lastErr
 }

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/tls"
 	"errors"
 	"io"
@@ -248,5 +249,62 @@ func TestDaemonLifecycleHotReloadAndProbe(t *testing.T) {
 	}
 	if backend.activeCount != 0 {
 		t.Fatalf("session not closed on stop: activeCount=%d", backend.activeCount)
+	}
+}
+
+func TestDaemonDiscardsStaleProbeWhenCredentialsChange(t *testing.T) {
+	base, err := os.MkdirTemp("/tmp", "t2s-race-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(base) })
+
+	stateDir := filepath.Join(base, "state")
+	runDir := filepath.Join(base, "run")
+	sock := filepath.Join(runDir, socketName)
+
+	probeStarted := make(chan struct{})
+	releaseProbe := make(chan struct{})
+
+	d := newDaemon(stateDir, runDir, sock, &fakeBackend{})
+	d.probeFn = func(ctx context.Context, cfg Config, _ string, _ *tls.Config) ProbeResult {
+		close(probeStarted)
+		<-releaseProbe
+		return ProbeResult{OK: true, Scheme: cfg.Scheme, Address: cfg.Address(), HandshakeMS: 5, TunnelOK: true, TunnelMS: 10}
+	}
+	if err := d.Start(); err != nil {
+		t.Fatalf("daemon start: %v", err)
+	}
+	t.Cleanup(func() { _ = d.Stop() })
+
+	api := newLocalAPI(sock)
+	host, port, u1, p1 := "127.0.0.1", 7891, "alice", "old-pass"
+	if _, err := api.patchConfig(ConfigPatch{Host: &host, Port: &port, Username: &u1, Password: &p1}); err != nil {
+		t.Fatal(err)
+	}
+
+	probeDone := make(chan error, 1)
+	go func() {
+		_, err := api.testProxy()
+		probeDone <- err
+	}()
+	<-probeStarted
+
+	// Change password while the probe is still in flight.
+	p2 := "new-untested-pass"
+	if _, err := api.patchConfig(ConfigPatch{Password: &p2}); err != nil {
+		t.Fatal(err)
+	}
+	close(releaseProbe)
+	if err := <-probeDone; err != nil {
+		t.Fatalf("probe request failed: %v", err)
+	}
+
+	st, err := api.status()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.LastProbe != nil {
+		t.Fatalf("stale probe result survived credential change: %+v", st.LastProbe)
 	}
 }

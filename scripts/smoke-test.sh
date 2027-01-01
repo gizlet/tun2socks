@@ -227,6 +227,7 @@ settings set enabled true
 "$install/bin/tun2socks" status --json | jq -e '.state == "active" and .tun_device == "tun-proxy0"' >/dev/null || fail "service did not become active"
 ip -n "$ns" -4 addr show dev tun-proxy0 | grep -Fq '198.51.100.1/30' || fail "tun-proxy0 missing 198.51.100.1/30"
 ip -n "$ns" -4 rule | grep -Eq "10000:.*uidrange $svc_uid-$svc_uid.*lookup main" || fail "missing self uidrange rule"
+ip -n "$ns" -4 rule | grep -Eq "10001:.*uidrange $svc_uid-$svc_uid.*unreachable" || fail "missing terminal self uidrange unreachable rule"
 ip -n "$ns" -4 rule | grep -Eq '10100:.*192\.168\.0\.0/16.*lookup main' || fail "missing LAN bypass rule"
 ip -n "$ns" -4 rule | grep -Eq '10200:.*ipproto tcp.*lookup 198' || fail "missing SOCKS5 TCP rule"
 ip -n "$ns" -4 rule | grep -Eq '10200:.*ipproto udp.*lookup 198' || fail "missing SOCKS5 UDP rule"
@@ -235,6 +236,14 @@ ip -n "$ns" -4 route get 1.1.1.1 ipproto udp | grep -Fq 'dev tun-proxy0' || fail
 ip -n "$ns" -4 route get 192.168.1.1 ipproto tcp | grep -Fq 'dev tun-proxy0' && fail "bypass_lan routed LAN TCP into tun-proxy0"
 ip -n "$ns" -4 route get 1.1.1.1 ipproto icmp | grep -Fq 'dev tun-proxy0' && fail "ICMP should not route into tun-proxy0"
 ip netns exec "$ns" setpriv --reuid="$svc_uid" --regid="$svc_uid" --clear-groups ip -4 route get 1.1.1.1 ipproto tcp | grep -Fq 'dev tun-proxy0' && fail "service UID was not exempted from tun-proxy0"
+# Verify terminal UID exemption when physical default route disappears (e.g. Wi-Fi disconnect):
+# service UID must get ENETUNREACH rather than falling through into tun-proxy0.
+ip -n "$ns" route del default via 10.200.0.1 dev eth0
+if route_out=$(ip netns exec "$ns" setpriv --reuid="$svc_uid" --regid="$svc_uid" --clear-groups ip -4 route get 1.1.1.1 ipproto tcp 2>&1); then
+	fail "service UID unexpectedly resolved a route when main default was removed: $route_out"
+fi
+case $route_out in *tun-proxy0*) fail "service UID fell through to tun-proxy0 when main default was removed: $route_out" ;; esac
+ip -n "$ns" route add default via 10.200.0.1 dev eth0
 settings press test
 
 step "HTTP + all routing (UDP skips TUN completely)"
