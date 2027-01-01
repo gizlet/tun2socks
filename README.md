@@ -27,7 +27,7 @@ After installation, the service stays idle (no TUN device, no routes changed) un
 
 Every Gizlet service runs under its own exclusive non-root UID (`20000..=59999`), and Gizlet OS kernels run Linux 7.1+ with `CONFIG_TUN`, `CONFIG_IP_MULTIPLE_TABLES`, and `CONFIG_IPV6_MULTIPLE_TABLES`. `tun2socks-service` uses native kernel `fib_rules` with zero `fwmark`/`iptables`/`nftables` dependency:
 
-- **`pref 10000` (`uidrange <uid>-<uid> lookup main`)**: exempts `tun2socks-service` itself from `tun-proxy0` so upstream proxy connections and connection probes never loop, even across Wi-Fi / USB / Ethernet switches.
+- **`pref 10000` (`uidrange <uid>-<uid> lookup main`)**: exempts `tun2socks-service` itself from `tun-proxy0` so upstream proxy connections, connection probes, and direct upstream proxy hostname lookups (querying physical nameservers from `/run/systemd/resolve/resolv.conf` instead of `systemd-resolved`'s stub) never loop, even across Wi-Fi / USB / Ethernet switches.
 - **`pref 10050`**: keeps multicast, broadcast, and DHCPv4 renewals (`udp 68 -> 67`) on `main`.
 - **`pref 10100` (only in `bypass_lan`, default)**: keeps private and link-local ranges (`10/8`, `172.16/12`, `192.168/16`, `169.254/16`, `100.64/10`, `fc00::/7`, `fe80::/10`) on `main` so SSH, Wi-Fi Access, USB sharing, AirPlay, Tailscale, and LAN play remain direct. `198.18.0.0/15` is intentionally not excluded so upstream Clash/Mihomo Fake-IP works cleanly.
 - **`pref 10200` (into routing table `198` -> `tun-proxy0`, `198.51.100.1/30`, MTU `1400`)**:

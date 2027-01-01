@@ -72,8 +72,13 @@ func probeProxy(ctx context.Context, cfg Config, target string, tlsCfg *tls.Conf
 
 func probeSocks5(ctx context.Context, cfg Config, target string, res *ProbeResult) {
 	start := time.Now()
+	ip, err := defaultUpstreamResolver.ResolveHost(ctx, cfg.Host)
+	if err != nil {
+		res.Error = err.Error()
+		return
+	}
 	var d net.Dialer
-	conn, err := d.DialContext(ctx, "tcp", cfg.Address())
+	conn, err := d.DialContext(ctx, "tcp", net.JoinHostPort(ip, strconv.Itoa(cfg.Port)))
 	if err != nil {
 		res.Error = fmt.Sprintf("cannot reach %s: %v", cfg.Address(), err)
 		return

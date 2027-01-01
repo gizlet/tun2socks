@@ -74,10 +74,21 @@ impl Action {
         }
     }
 
+    /// Command-line arguments passed to `tun2socks-service settings`.
+    /// Values for `Set` are always delivered over stdin (`set-stdin ID`), never
+    /// in argv, so secrets never appear in `/proc/<pid>/cmdline`.
     pub fn args(&self) -> Vec<&str> {
         match self {
-            Action::Set(id, value) => vec!["set", id, value],
+            Action::Set(id, _) => vec!["set-stdin", id],
             Action::Press(id) => vec!["press", id],
+        }
+    }
+
+    /// Optional stdin payload delivered to the helper process.
+    pub fn stdin(&self) -> Option<&str> {
+        match self {
+            Action::Set(_, value) => Some(value),
+            Action::Press(_) => None,
         }
     }
 }
@@ -214,6 +225,18 @@ mod tests {
             }
         );
         assert!(!page.rows[0].focusable() && page.rows[3].focusable() && page.rows[6].focusable());
+    }
+
+    #[test]
+    fn action_set_delivers_values_over_stdin_not_argv() {
+        let a = Action::Set("password".into(), "super-secret".into());
+        assert_eq!(a.args(), vec!["set-stdin", "password"]);
+        assert!(!a.args().contains(&"super-secret"));
+        assert_eq!(a.stdin(), Some("super-secret"));
+
+        let p = Action::Press("test".into());
+        assert_eq!(p.args(), vec!["press", "test"]);
+        assert_eq!(p.stdin(), None);
     }
 
     #[test]

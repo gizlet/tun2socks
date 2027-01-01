@@ -70,13 +70,16 @@ leftover_processes() {
 }
 
 step "install $package"
-mkdir -p "$install" "$state"
+chmod 0755 "$work"
+mkdir -p "$install" "$state" "$work/lib" "$work/shots"
+chmod 0755 "$work/services" "$work/service-data" "$work/lib"
 unzip -q "$package" -d "$install"
 (cd "$install" && sha256sum --quiet -c CHECKSUMS)
 [ "$(jq -r '.schema, .kind, .entry, .settings, (.capabilities | join(","))' "$install/manifest.json" | tr '\n' ' ')" = "2 service bin/tun2socks-service bin/tun2socks-settings CAP_NET_ADMIN " ] || fail "manifest.json"
 "$install/bin/tun2socks-service" --version
-chown -R "$svc_uid:$svc_uid" "$state"
+chown -R "$svc_uid:$svc_uid" "$state" "$work/shots"
 chmod 0700 "$state"
+chmod 0755 "$work/shots"
 
 # Start a minimal local SOCKS5 proxy for deterministic offline probe testing.
 cat >"$work/mock_socks5.py" <<'PY'
@@ -154,7 +157,7 @@ PrivateTmp=yes
 StandardInput=null
 UNIT
 systemctl daemon-reload
-systemctl start "$unit"
+systemctl start "$unit" || fail "systemctl start failed"
 
 wait_for_socket() {
 	i=0
@@ -180,12 +183,14 @@ settings() {
 }
 entry=$(jq -r .settings "$install/manifest.json")
 if [ -n "${SMOKE_RAYLIB_LIB:-}" ]; then
-	timeout 40 xvfb-run -a -s '-screen 0 640x480x24' \
-		setpriv --reuid="$svc_uid" --regid="$svc_uid" --clear-groups \
-		env LD_LIBRARY_PATH="$SMOKE_RAYLIB_LIB" LD_BIND_NOW=1 \
+	cp -a "$SMOKE_RAYLIB_LIB"/libraylib.so* "$work/lib/"
+	chmod -R a+rX "$work/lib"
+	timeout 40 setpriv --reuid="$svc_uid" --regid="$svc_uid" --clear-groups \
+		env HOME="$state" LD_LIBRARY_PATH="$work/lib" LD_BIND_NOW=1 \
 		GIZLET_SERVICE_DIR="$install" GIZLET_STATE_DIR="$state" GIZLET_RUNTIME_DIR="$runtime" GIZLET_LANG=zh-CN \
-		RAYUI_SCRIPT="wait:30,shot:$work/settings.png,quit" "$install/$entry"
-	[ -s "$work/settings.png" ] || fail "the packaged settings entry did not draw a frame"
+		RAYUI_SCRIPT="wait:30,shot:$work/shots/settings.png,quit" \
+		xvfb-run -a -s '-screen 0 640x480x24' "$install/$entry"
+	[ -s "$work/shots/settings.png" ] || fail "the packaged settings entry did not draw a frame"
 else
 	readelf -d "$install/$entry" | grep -Fq 'Shared library: [libraylib.so.600]' || fail "settings Runtime raylib ABI"
 	echo "settings ELF checked; set SMOKE_RAYLIB_LIB to exercise its display"
@@ -227,7 +232,8 @@ step "HTTPS + bypass_lan routing & credential redaction"
 settings set scheme https
 settings set route_mode bypass_lan
 settings set username alice
-settings set password smoke-secret-pass
+settings set password leaked-via-argv 2>/dev/null && fail "password via argv should be rejected"
+printf '%s' 'smoke-secret-pass' | settings set-stdin password
 ip -4 rule | grep -Eq '10200:.*ipproto udp.*lookup 198' && fail "HTTPS mode must NOT route UDP into table 198"
 ip -4 route get 1.1.1.1 ipproto udp | grep -Fq 'dev tun-proxy0' && fail "HTTPS mode must skip TUN for UDP"
 "$install/bin/tun2socks" status --json | grep -Fq 'smoke-secret-pass' && fail "status leaked password"

@@ -25,14 +25,16 @@ const connectHandshakeFallbackTimeout = 10 * time.Second
 // connectProxy implements tun2socks's proxy.Proxy over plain HTTP CONNECT
 // (scheme "http") and TLS-wrapped HTTP CONNECT (scheme "https").
 type connectProxy struct {
-	scheme string
-	host   string
-	addr   string
-	user   string
-	pass   string
-	useTLS bool
-	tlsCfg *tls.Config
-	dialFn func(ctx context.Context, network, address string) (net.Conn, error)
+	scheme   string
+	host     string
+	port     int
+	addr     string
+	user     string
+	pass     string
+	useTLS   bool
+	tlsCfg   *tls.Config
+	resolver *upstreamResolver
+	dialFn   func(ctx context.Context, network, address string) (net.Conn, error)
 }
 
 var _ proxy.Proxy = (*connectProxy)(nil)
@@ -45,14 +47,16 @@ func newConnectProxy(scheme, host string, port int, user, pass string, tlsCfg *t
 		return nil, errors.New("connect proxy requires valid host and port")
 	}
 	return &connectProxy{
-		scheme: scheme,
-		host:   host,
-		addr:   net.JoinHostPort(host, strconv.Itoa(port)),
-		user:   user,
-		pass:   pass,
-		useTLS: scheme == SchemeHTTPS,
-		tlsCfg: tlsCfg,
-		dialFn: dialer.DialContext,
+		scheme:   scheme,
+		host:     host,
+		port:     port,
+		addr:     net.JoinHostPort(host, strconv.Itoa(port)),
+		user:     user,
+		pass:     pass,
+		useTLS:   scheme == SchemeHTTPS,
+		tlsCfg:   tlsCfg,
+		resolver: defaultUpstreamResolver,
+		dialFn:   dialer.DialContext,
 	}, nil
 }
 
@@ -72,7 +76,15 @@ func (p *connectProxy) dialTarget(ctx context.Context, targetAddr string) (net.C
 	if dialFn == nil {
 		dialFn = dialer.DialContext
 	}
-	rawConn, err := dialFn(ctx, "tcp", p.addr)
+	dialAddr := p.addr
+	if p.resolver != nil {
+		ip, err := p.resolver.ResolveHost(ctx, p.host)
+		if err != nil {
+			return nil, err
+		}
+		dialAddr = net.JoinHostPort(ip, strconv.Itoa(p.port))
+	}
+	rawConn, err := dialFn(ctx, "tcp", dialAddr)
 	if err != nil {
 		return nil, fmt.Errorf("connect to %s proxy %s: %w", strings.ToUpper(p.scheme), p.addr, err)
 	}

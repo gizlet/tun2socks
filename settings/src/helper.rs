@@ -1,7 +1,7 @@
 //! Runs the package's helper (`bin/tun2socks-service settings ...`) on a worker thread.
 
 use crate::page::{Action, Page};
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
@@ -28,15 +28,20 @@ pub fn helper_path() -> PathBuf {
     arg0.parent().unwrap_or(Path::new(".")).join(name)
 }
 
-fn run(helper: &Path, args: &[&str]) -> Result<String, String> {
+fn run(helper: &Path, args: &[&str], input: Option<&str>) -> Result<String, String> {
     let mut child = Command::new(helper)
         .arg("settings")
         .args(args)
-        .stdin(Stdio::null())
+        .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("cannot run {}: {e}", helper.display()))?;
+    if let Some(payload) = input {
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(payload.as_bytes());
+        }
+    }
     let mut out = child.stdout.take().expect("piped");
     let mut err = child.stderr.take().expect("piped");
     let out = std::thread::spawn(move || {
@@ -78,8 +83,8 @@ fn run(helper: &Path, args: &[&str]) -> Result<String, String> {
 pub fn start(helper: PathBuf, action: Option<Action>) -> Receiver<Done> {
     let (send, done) = mpsc::channel();
     std::thread::spawn(move || {
-        let failed = action.and_then(|a| run(&helper, &a.args()).err());
-        let page = run(&helper, &["show"]).and_then(|text| Page::parse(&text));
+        let failed = action.and_then(|a| run(&helper, &a.args(), a.stdin()).err());
+        let page = run(&helper, &["show"], None).and_then(|text| Page::parse(&text));
         let _ = send.send(Done { failed, page });
     });
     done

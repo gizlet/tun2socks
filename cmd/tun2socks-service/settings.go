@@ -363,7 +363,7 @@ var startService = func(ctx context.Context) error {
 	return nil
 }
 
-func runSettings(api *localAPI, stateDir, lang string, args []string) (string, error) {
+func runSettings(api *localAPI, stateDir, lang string, args []string, stdin io.Reader) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), commandBudget)
 	defer cancel()
 	api = api.within(ctx)
@@ -410,6 +410,41 @@ func runSettings(api *localAPI, stateDir, lang string, args []string) (string, e
 		return translateErr(err)
 	}
 
+	applyField := func(id, value string) error {
+		switch id {
+		case "enabled":
+			on := value == "true"
+			return applyPatch(ConfigPatch{Enabled: &on})
+		case "scheme":
+			v := strings.ToLower(strings.TrimSpace(value))
+			return applyPatch(ConfigPatch{Scheme: &v})
+		case "route_mode":
+			v := strings.ToLower(strings.TrimSpace(value))
+			return applyPatch(ConfigPatch{RouteMode: &v})
+		case "host":
+			v := strings.TrimSpace(value)
+			return applyPatch(ConfigPatch{Host: &v})
+		case "port":
+			v := strings.TrimSpace(value)
+			port := 0
+			if v != "" {
+				parsed, err := strconv.Atoi(v)
+				if err != nil || parsed < 1 || parsed > 65535 {
+					return errors.New(t("err.bad_port"))
+				}
+				port = parsed
+			}
+			return applyPatch(ConfigPatch{Port: &port})
+		case "username":
+			v := strings.TrimSpace(value)
+			return applyPatch(ConfigPatch{Username: &v})
+		case "password":
+			return applyPatch(ConfigPatch{Password: &value})
+		default:
+			return fmt.Errorf("unknown settings field %q", id)
+		}
+	}
+
 	switch {
 	case len(args) == 1 && args[0] == "show":
 		st, err := api.status()
@@ -446,38 +481,21 @@ func runSettings(api *localAPI, stateDir, lang string, args []string) (string, e
 	case len(args) == 2 && args[0] == "press" && args[1] == "clear_auth":
 		return "", applyPatch(ConfigPatch{ClearAuth: true})
 
-	case len(args) == 3 && args[0] == "set":
-		id, value := args[1], args[2]
-		switch id {
-		case "enabled":
-			on := value == "true"
-			return "", applyPatch(ConfigPatch{Enabled: &on})
-		case "scheme":
-			v := strings.ToLower(strings.TrimSpace(value))
-			return "", applyPatch(ConfigPatch{Scheme: &v})
-		case "route_mode":
-			v := strings.ToLower(strings.TrimSpace(value))
-			return "", applyPatch(ConfigPatch{RouteMode: &v})
-		case "host":
-			v := strings.TrimSpace(value)
-			return "", applyPatch(ConfigPatch{Host: &v})
-		case "port":
-			v := strings.TrimSpace(value)
-			port := 0
-			if v != "" {
-				parsed, err := strconv.Atoi(v)
-				if err != nil || parsed < 1 || parsed > 65535 {
-					return "", errors.New(t("err.bad_port"))
-				}
-				port = parsed
-			}
-			return "", applyPatch(ConfigPatch{Port: &port})
-		case "username":
-			v := strings.TrimSpace(value)
-			return "", applyPatch(ConfigPatch{Username: &v})
-		case "password":
-			return "", applyPatch(ConfigPatch{Password: &value})
+	case len(args) == 2 && args[0] == "set-stdin":
+		if stdin == nil {
+			return "", errors.New("stdin is required for set-stdin")
 		}
+		raw, err := io.ReadAll(io.LimitReader(stdin, 4096))
+		if err != nil {
+			return "", err
+		}
+		return "", applyField(args[1], string(raw))
+
+	case len(args) == 3 && args[0] == "set":
+		if args[1] == "password" {
+			return "", errors.New("pass passwords over stdin with 'settings set-stdin password' rather than process arguments")
+		}
+		return "", applyField(args[1], args[2])
 	}
 	return "", fmt.Errorf("unknown settings command %q", strings.Join(args, " "))
 }

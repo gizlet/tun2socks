@@ -7,13 +7,14 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 	"time"
 )
 
 const cliBudget = 16 * time.Second
 
-func runCLI(api *localAPI, stateDir string, args []string, stdout, stderr io.Writer) error {
+func runCLI(api *localAPI, stateDir string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	if len(args) == 0 || args[0] == "help" || args[0] == "-h" || args[0] == "--help" {
 		printCLIUsage(stdout)
 		return nil
@@ -78,7 +79,8 @@ func runCLI(api *localAPI, stateDir string, args []string, stdout, stderr io.Wri
 		port := fs.Int("port", -1, "proxy server port (1-65535)")
 		routeMode := fs.String("route-mode", "", "route mode: bypass_lan or all")
 		username := fs.String("username", "", "proxy username")
-		password := fs.String("password", "", "proxy password")
+		passwordStdin := fs.Bool("password-stdin", false, "read proxy password from stdin (avoids process argv exposure)")
+		passwordFile := fs.String("password-file", "", "read proxy password from file")
 		clearAuth := fs.Bool("clear-auth", false, "clear saved username and password")
 		if err := fs.Parse(args[1:]); err != nil {
 			return err
@@ -87,6 +89,9 @@ func runCLI(api *localAPI, stateDir string, args []string, stdout, stderr io.Wri
 		fs.Visit(func(f *flag.Flag) { visited[f.Name] = true })
 		if len(visited) == 0 {
 			return errors.New("no flags specified; run 'tun2socks help' for usage")
+		}
+		if *passwordStdin && visited["password-file"] {
+			return errors.New("cannot combine --password-stdin and --password-file")
 		}
 		var patch ConfigPatch
 		if visited["scheme"] {
@@ -104,8 +109,24 @@ func runCLI(api *localAPI, stateDir string, args []string, stdout, stderr io.Wri
 		if visited["username"] {
 			patch.Username = username
 		}
-		if visited["password"] {
-			patch.Password = password
+		if *passwordStdin {
+			if stdin == nil {
+				return errors.New("stdin is not available")
+			}
+			raw, err := io.ReadAll(io.LimitReader(stdin, 4096))
+			if err != nil {
+				return fmt.Errorf("read password from stdin: %w", err)
+			}
+			pw := trimSingleTrailingNewline(string(raw))
+			patch.Password = &pw
+		}
+		if visited["password-file"] {
+			raw, err := os.ReadFile(*passwordFile)
+			if err != nil {
+				return fmt.Errorf("read password file: %w", err)
+			}
+			pw := trimSingleTrailingNewline(string(raw))
+			patch.Password = &pw
 		}
 		if *clearAuth {
 			patch.ClearAuth = true
@@ -178,10 +199,17 @@ commands:
       --port PORT
       --route-mode bypass_lan|all
       --username USER
-      --password PASS
+      --password-stdin                Read proxy password from stdin
+      --password-file PATH            Read proxy password from file
       --clear-auth
   enable                              Enable transparent TUN proxy
   disable                             Disable transparent TUN proxy (keeps settings)
   test                                Test upstream proxy reachability and tunnel
   version                             Show package and tun2socks versions`)
+}
+
+func trimSingleTrailingNewline(s string) string {
+	s = strings.TrimSuffix(s, "\n")
+	s = strings.TrimSuffix(s, "\r")
+	return s
 }

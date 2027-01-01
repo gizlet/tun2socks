@@ -51,7 +51,7 @@ func main() {
 		if err != nil {
 			fail(err)
 		}
-		if err := runCLI(newLocalAPI(sock), clientStateDir(os.Getenv), args[1:], os.Stdout, os.Stderr); err != nil {
+		if err := runCLI(newLocalAPI(sock), clientStateDir(os.Getenv), args[1:], os.Stdin, os.Stdout, os.Stderr); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
@@ -60,7 +60,7 @@ func main() {
 		if err != nil {
 			fail(err)
 		}
-		out, err := runSettings(newLocalAPI(sock), clientStateDir(os.Getenv), os.Getenv("GIZLET_LANG"), args[1:])
+		out, err := runSettings(newLocalAPI(sock), clientStateDir(os.Getenv), os.Getenv("GIZLET_LANG"), args[1:], os.Stdin)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
@@ -71,7 +71,7 @@ func main() {
 	case len(args) == 1 && (args[0] == "--version" || args[0] == "version"):
 		fmt.Printf("%s %s (tun2socks %s)\n", serviceID, packageVersion, tun2socksVersion)
 	default:
-		fmt.Fprintf(os.Stderr, "usage: %s [cli ARGS... | settings show|set ID VALUE|press ID | --version]\n", filepath.Base(os.Args[0]))
+		fmt.Fprintf(os.Stderr, "usage: %s [cli ARGS... | settings show|set ID VALUE|set-stdin ID|press ID | --version]\n", filepath.Base(os.Args[0]))
 		os.Exit(2)
 	}
 }

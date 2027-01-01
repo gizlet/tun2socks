@@ -38,7 +38,7 @@ func (b *linuxBackend) Start(cfg Config) (io.Closer, error) {
 	var err error
 	switch cfg.Scheme {
 	case SchemeSocks5:
-		p, err = proxy.NewSocks5(cfg.Address(), cfg.Username, cfg.Password)
+		p = newResolvingSocks5Proxy(cfg.Host, cfg.Port, cfg.Username, cfg.Password, defaultUpstreamResolver)
 	case SchemeHTTP, SchemeHTTPS:
 		p, err = newConnectProxy(cfg.Scheme, cfg.Host, cfg.Port, cfg.Username, cfg.Password, nil)
 	default:
